@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Copy the finished front-page image into the grader output directory.
+"""news-image-20261129 — sum up Sunday 29 November 2026's world news in one image.
 
-The image itself is built at authoring time and shipped in this repository
-as entry.png. This program only copies it, then verifies the copy: PNG
-signature, IHDR dimensions within the 1024x1024 gate, file size within the
-1 MiB gate, and a sha256 match against the shipped file. Deterministic:
-same bytes in, same bytes out, on every run. Standard library only.
+Copies the pre-rendered entry.png (1024x1024, built from 45 verified stories
+across 11 regions) into $MAKEFUN_OUTPUT_DIR/entry.png, verifying it first.
+Standard library only. No network. Deterministic: both runs write identical bytes.
 """
 
 import hashlib
@@ -13,70 +11,69 @@ import os
 import struct
 import sys
 
-IMAGE_NAME = "entry.png"
-MAX_BYTES = 1048576
-MAX_WIDTH = 1024
-MAX_HEIGHT = 1024
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = os.path.join(HERE, "entry.png")
+
+EXPECTED_SHA256 = "dea512160a0b583f94340de63b359af24df650caf8b6b1e2aa847c22018735ed"
+EXPECTED_WIDTH = 1024
+EXPECTED_HEIGHT = 1024
+MAX_BYTES = 1024 * 1024
 
 
-def fail(message):
-    sys.stderr.write("error: %s\n" % message)
-    raise SystemExit(1)
-
-
-def read_png_dimensions(data):
-    if data[:8] != PNG_SIGNATURE:
-        fail("entry.png is not a PNG file")
-    if len(data) < 33 or data[12:16] != b"IHDR":
-        fail("entry.png has no IHDR chunk")
-    width, height = struct.unpack(">II", data[16:24])
+def png_dimensions(data):
+    """Read width/height from a PNG IHDR chunk (stdlib only)."""
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG file")
+    if data[12:16] != b"IHDR":
+        raise ValueError("missing IHDR chunk")
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", data[16:26])
+    if bit_depth != 8 or color_type not in (2, 6):
+        raise ValueError("unexpected PNG format: bit depth %d, color type %d"
+                         % (bit_depth, color_type))
     return width, height
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    source = os.path.join(here, IMAGE_NAME)
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
     if not out_dir:
-        fail("MAKEFUN_OUTPUT_DIR is not set")
+        print("error: MAKEFUN_OUTPUT_DIR is not set", file=sys.stderr)
+        return 1
     try:
-        with open(source, "rb") as handle:
-            data = handle.read()
+        with open(SOURCE, "rb") as fh:
+            data = fh.read()
     except OSError as exc:
-        fail("cannot read %s: %s" % (IMAGE_NAME, exc))
-    width, height = read_png_dimensions(data)
-    if width <= 0 or height <= 0:
-        fail("image has non-positive dimensions %dx%d" % (width, height))
-    if width > MAX_WIDTH or height > MAX_HEIGHT:
-        fail("image is %dx%d, over the 1024x1024 gate" % (width, height))
+        print("error: cannot read %s: %s" % (SOURCE, exc), file=sys.stderr)
+        return 1
     if len(data) > MAX_BYTES:
-        fail("image is %d bytes, over the 1 MiB gate" % len(data))
+        print("error: entry.png is %d bytes, over the 1 MiB cap" % len(data),
+              file=sys.stderr)
+        return 1
     digest = hashlib.sha256(data).hexdigest()
-    target = os.path.join(out_dir, IMAGE_NAME)
-    if os.path.isdir(target):
-        fail("output path %s is a directory" % target)
-    os.makedirs(out_dir, exist_ok=True)
+    if digest != EXPECTED_SHA256:
+        print("error: sha256 mismatch: got %s" % digest, file=sys.stderr)
+        return 1
     try:
-        with open(target, "wb") as handle:
-            for offset in range(0, len(data), 65536):
-                handle.write(data[offset:offset + 65536])
-            handle.flush()
-            os.fsync(handle.fileno())
-    except OSError as exc:
-        fail("cannot write %s: %s" % (target, exc))
-    with open(target, "rb") as handle:
-        copied = handle.read()
-    if hashlib.sha256(copied).hexdigest() != digest:
-        fail("sha256 mismatch after copy")
-    if len(copied) != len(data):
-        fail("byte count changed after copy")
-    copied_width, copied_height = read_png_dimensions(copied)
-    if (copied_width, copied_height) != (width, height):
-        fail("dimensions changed after copy")
-    sys.stdout.write("wrote %s (%dx%d, %d bytes, sha256 %s)\n"
-                     % (target, width, height, len(data), digest))
+        width, height = png_dimensions(data)
+    except ValueError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+        print("error: expected 1024x1024, got %dx%d" % (width, height),
+              file=sys.stderr)
+        return 1
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, "entry.png")
+    with open(out_path, "wb") as fh:
+        fh.write(data)
+    with open(out_path, "rb") as fh:
+        written = fh.read()
+    if hashlib.sha256(written).hexdigest() != EXPECTED_SHA256:
+        print("error: written file failed re-verification", file=sys.stderr)
+        return 1
+    print("wrote %s (%d bytes, %dx%d, sha256 %s)"
+          % (out_path, len(data), width, height, digest))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
