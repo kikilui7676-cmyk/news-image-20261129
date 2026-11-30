@@ -1,75 +1,56 @@
 #!/usr/bin/env python3
-"""Copy the pre-rendered front page to the grader output directory.
+"""news-image-20261129 v5 entrypoint.
 
-The image (entry.png, 1024x1024, under 1 MiB) was rendered locally during
-the build session and is shipped in this repository. This program does no
-rendering: it only copies the file, verifies its sha256, and enforces the
-competition gate (PNG, at most 1024x1024 px, at most 1 MiB) before writing.
-Standard library only; deterministic, byte-identical on every run.
+The front page was rendered locally into entry.png (1024x1024, one PNG).
+This program only copies that file into $MAKEFUN_OUTPUT_DIR and checks
+its sha256, so both grader runs write identical bytes. Stdlib only.
 """
 
 import hashlib
 import os
 import shutil
-import struct
 import sys
+from pathlib import Path
 
-ENTRY = "entry.png"
+ENTRY_SHA256 = "8eebd7c5a04d0eec033e0d2c2c016590970a476980c759754d79f18db1850bb8"
+ENTRY_BYTES = 244067
 MAX_BYTES = 1048576
-MAX_DIM = 1024
-EXPECTED_SHA256 = "a8c10a7ece507558db88483534a88d9dd5c64570aa0e2d30585c94c01d31f3d1"
 
 
-def png_dimensions(path):
-    with open(path, "rb") as fh:
-        header = fh.read(33)
-    if header[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("not a PNG file")
-    if header[12:16] != b"IHDR":
-        raise ValueError("missing IHDR chunk")
-    width, height = struct.unpack(">II", header[16:24])
-    return width, height
+def _digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _copy_checked(src, dst):
+    if _digest(src) != ENTRY_SHA256:
+        raise SystemExit("entry.png sha256 mismatch before copy")
+    shutil.copyfile(src, dst)
+    if _digest(dst) != ENTRY_SHA256:
+        raise SystemExit("entry.png sha256 mismatch after copy")
+    if os.path.getsize(dst) > MAX_BYTES:
+        raise SystemExit("entry.png over 1 MiB")
+    if os.path.getsize(dst) != ENTRY_BYTES:
+        raise SystemExit("entry.png byte size changed")
 
 
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    source = os.path.join(here, ENTRY)
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if not out_dir:
-        print("MAKEFUN_OUTPUT_DIR is not set", file=sys.stderr)
-        return 1
-    if not os.path.isfile(source):
-        print("entry.png missing from repository", file=sys.stderr)
-        return 1
-    size = os.path.getsize(source)
-    if size > MAX_BYTES:
-        print("entry.png is %d bytes, exceeds 1 MiB" % size, file=sys.stderr)
-        return 1
-    width, height = png_dimensions(source)
-    if width > MAX_DIM or height > MAX_DIM:
-        print("entry.png is %dx%d, exceeds 1024x1024" % (width, height),
-              file=sys.stderr)
-        return 1
-    if sha256_file(source) != EXPECTED_SHA256:
-        print("entry.png sha256 mismatch", file=sys.stderr)
-        return 1
-    os.makedirs(out_dir, exist_ok=True)
-    dest = os.path.join(out_dir, "entry.png")
-    shutil.copyfile(source, dest)
-    if sha256_file(dest) != EXPECTED_SHA256:
-        print("copied entry.png sha256 mismatch", file=sys.stderr)
-        return 1
-    print("wrote %s (%d bytes, %dx%d)" % (dest, size, width, height))
+def main(argv):
+    try:
+        out = Path(os.environ["MAKEFUN_OUTPUT_DIR"])
+    except KeyError:
+        raise SystemExit("MAKEFUN_OUTPUT_DIR is not set")
+    out.mkdir(parents=True, exist_ok=True)
+    here = Path(__file__).resolve().parent
+    _copy_checked(here / "entry.png", out / "entry.png")
+    print("wrote entry.png sha256=" + ENTRY_SHA256)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main(sys.argv))
